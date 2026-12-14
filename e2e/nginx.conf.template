@@ -1,0 +1,12 @@
+# nginx の公式 image が、起動時に ${HOST} だけを置き換えて conf.d に置く。
+server {
+  listen 443 ssl;
+  ssl_certificate /certs/${HOST}.crt;
+  ssl_certificate_key /certs/${HOST}.key;
+  location / {
+    proxy_pass http://app-${HOST}:3000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+  }
+}

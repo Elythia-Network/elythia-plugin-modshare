@@ -1,0 +1,199 @@
+# modshare の e2e (Elythia-Network/elythia#4431)。3 台の Elythia を HTTPS で連合させる。
+#
+# **name を必ず付ける。** 無いとディレクトリ名が project 名になり、同じ名前の
+# project が動いているホストで、そのコンテナに合流してしまう。
+name: modshare-e2e
+
+x-app: &app
+  image: modshare-e2e-app:latest
+  environment: &app-env
+    SSL_CERT_FILE: /certs/bundle.pem
+  volumes:
+    - certs:/certs:ro
+    - ./default.yml:/app/.config/default.yml:ro
+  healthcheck:
+    test: ["CMD", "/app/elythia", "healthcheck", "-config", ".config/default.yml"]
+    interval: 3s
+    timeout: 5s
+    retries: 60
+  networks: [net]
+
+services:
+  certs:
+    image: alpine:3.24
+    command: ["/bin/sh", "/gen.sh"]
+    volumes:
+      - certs:/certs
+      - ./gen.sh:/gen.sh:ro
+
+  postgres-alpha:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: misskey
+      POSTGRES_USER: misskey
+      POSTGRES_PASSWORD: e2epass
+    healthcheck:
+      # TCP で見る。初期化中の一時サーバーは UNIX socket にだけ応える。
+      test: pg_isready -h 127.0.0.1 -U misskey
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks: [net]
+
+  redis-alpha:
+    image: redis:7-alpine
+    healthcheck:
+      test: redis-cli ping
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks: [net]
+
+  app-alpha:
+    <<: *app
+    build:
+      context: ../../..
+      dockerfile: plugins/modshare/e2e/Dockerfile
+      args:
+        GO_VERSION: ${E2E_GO_VERSION:-1.27.5}
+    environment:
+      <<: *app-env
+      MK_URL: https://alpha/
+      MK_DB_HOST: postgres-alpha
+      MK_REDIS_HOST: redis-alpha
+    depends_on:
+      postgres-alpha: {condition: service_healthy}
+      redis-alpha: {condition: service_healthy}
+      certs: {condition: service_completed_successfully}
+
+  nginx-alpha:
+    image: nginx:alpine
+    environment:
+      HOST: alpha
+      NGINX_ENVSUBST_FILTER: "^HOST$$"
+    volumes:
+      - ./nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - certs:/certs:ro
+    depends_on:
+      app-alpha: {condition: service_healthy}
+    networks:
+      net:
+        aliases: [alpha]
+
+  postgres-beta:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: misskey
+      POSTGRES_USER: misskey
+      POSTGRES_PASSWORD: e2epass
+    healthcheck:
+      # TCP で見る。初期化中の一時サーバーは UNIX socket にだけ応える。
+      test: pg_isready -h 127.0.0.1 -U misskey
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks: [net]
+
+  redis-beta:
+    image: redis:7-alpine
+    healthcheck:
+      test: redis-cli ping
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks: [net]
+
+  app-beta:
+    <<: *app
+    environment:
+      <<: *app-env
+      MK_URL: https://beta/
+      MK_DB_HOST: postgres-beta
+      MK_REDIS_HOST: redis-beta
+    depends_on:
+      postgres-beta: {condition: service_healthy}
+      redis-beta: {condition: service_healthy}
+      certs: {condition: service_completed_successfully}
+
+  nginx-beta:
+    image: nginx:alpine
+    environment:
+      HOST: beta
+      NGINX_ENVSUBST_FILTER: "^HOST$$"
+    volumes:
+      - ./nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - certs:/certs:ro
+    depends_on:
+      app-beta: {condition: service_healthy}
+    networks:
+      net:
+        aliases: [beta]
+
+  postgres-gamma:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: misskey
+      POSTGRES_USER: misskey
+      POSTGRES_PASSWORD: e2epass
+    healthcheck:
+      # TCP で見る。初期化中の一時サーバーは UNIX socket にだけ応える。
+      test: pg_isready -h 127.0.0.1 -U misskey
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks: [net]
+
+  redis-gamma:
+    image: redis:7-alpine
+    healthcheck:
+      test: redis-cli ping
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks: [net]
+
+  app-gamma:
+    <<: *app
+    environment:
+      <<: *app-env
+      MK_URL: https://gamma/
+      MK_DB_HOST: postgres-gamma
+      MK_REDIS_HOST: redis-gamma
+    depends_on:
+      postgres-gamma: {condition: service_healthy}
+      redis-gamma: {condition: service_healthy}
+      certs: {condition: service_completed_successfully}
+
+  nginx-gamma:
+    image: nginx:alpine
+    environment:
+      HOST: gamma
+      NGINX_ENVSUBST_FILTER: "^HOST$$"
+    volumes:
+      - ./nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - certs:/certs:ro
+    depends_on:
+      app-gamma: {condition: service_healthy}
+    networks:
+      net:
+        aliases: [gamma]
+
+  # シナリオを流す側。3 台と同じネットワークにいて、証明書を信頼する。
+  runner:
+    image: alpine:3.24
+    command: ["/bin/sh", "-c", "apk add --no-cache curl jq >/dev/null && sh /e2e/scenario.sh"]
+    volumes:
+      - certs:/certs:ro
+      - ./scenario.sh:/e2e/scenario.sh:ro
+    depends_on:
+      nginx-alpha: {condition: service_started}
+      nginx-beta: {condition: service_started}
+      nginx-gamma: {condition: service_started}
+    networks: [net]
+    profiles: [run]
+
+volumes:
+  certs:
+
+networks:
+  net: {}

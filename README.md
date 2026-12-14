@@ -87,6 +87,17 @@ cd plugins/modshare
 MK_PLUGIN_TESTS_REQUIRE_DB=1 go test -race -count=1 ./...
 ```
 
+### e2e
+
+3台のElythia(alpha・beta・gamma)をDockerで立ててHTTPSで連合させ、本物のpeerの経路で、承認・共有・更新・停止・拒否と、記録の対象のサーバー(gamma)への渡り方を確かめる(`e2e/scenario.sh`)。最後に、3台のログに、ERRORとこのプラグインの警告が無いことを確かめる。シナリオは3分ほどで、その前にElythiaのビルドが入る。
+
+```bash
+# Elythiaのリポジトリのルートで、plugins/modshare に置いた状態で
+plugins/modshare/e2e/run.sh
+```
+
+composeのproject名は`modshare-e2e`。始める前に前の回の残りを片付け、終わると成否に関係なく片付けて、3台のログを`${TMPDIR:-/tmp}/modshare-e2e-logs`(`E2E_LOGS`で変えられる)に残す。Goの版は、本体の`go.mod`の`go`の行に合わせる。CIでは`e2e`のjobで流し、失敗したときはログをartifactに残す。週1回の回だけは、本体の`develop`の上で流す。
+
 CIは、本体を`.github/workflows/ci.yml`の`ELYTHIA_REF`の版で取ってきて、その`plugins/modshare`に置いて組む。本体の新しい版の機能を使うときは、`ELYTHIA_REF`をその版に上げる。
 
 ## ライセンス

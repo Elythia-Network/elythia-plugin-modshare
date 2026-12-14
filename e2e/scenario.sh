@@ -1,0 +1,135 @@
+#!/bin/sh
+# The e2e scenario. Runs in the `runner` service against three Elythia
+# servers (alpha, beta, gamma) that run this plugin.
+#
+#   alpha  記録を共有する側
+#   beta   alpha と互いに承認して、記録を受け取る側
+#   gamma  記録の対象のアカウント (bob) の持ち主。alpha は承認しない
+#
+# 期待と違えば、理由を出して 0 以外で終わる。
+set -eu
+
+PASS=e2e-pass-123
+# 知らせ (notify) と相手の同期は、それぞれ 30 秒遅らせて積まれる。届くまでに
+# 1 分ほどかかるので、余裕を見て待つ。
+WAIT=${E2E_WAIT:-180}
+
+step() { echo "==> $*"; }
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+# api <host> <endpoint> <json> [token]: prints the body; fails on a non-2xx.
+api() {
+  body=$3
+  if [ -n "${4:-}" ]; then body=$(printf '%s' "$body" | jq -c --arg t "$4" '. + {i: $t}'); fi
+  out=$(curl -sS -m 30 --cacert /certs/bundle.pem -H 'Content-Type: application/json' \
+    -X POST "https://$1/api/$2" -d "$body" -w '\n%{http_code}')
+  code=$(printf '%s' "$out" | tail -n 1)
+  resp=$(printf '%s' "$out" | sed '$d')
+  case $code in
+    2*) printf '%s' "$resp" ;;
+    *) fail "$1 $2 -> $code $resp" ;;
+  esac
+}
+
+# until_true <description> <command...>: retries the command until it
+# succeeds or WAIT seconds pass.
+until_true() {
+  desc=$1; shift
+  end=$(($(date +%s) + WAIT))
+  while ! "$@" >/dev/null 2>&1; do
+    [ "$(date +%s)" -lt "$end" ] || fail "timed out: $desc"
+    sleep 3
+  done
+  echo "    ok: $desc"
+}
+
+eq() { [ "$1" = "$2" ]; }
+
+# need <value> <what>: fails when a value read from a response is empty.
+# $(...) の中の fail はサブシェルを抜けるだけなので、受け取った後に確かめる。
+need() { [ -n "$1" ] && [ "$1" != null ] || fail "could not read $2"; }
+
+# ---- 準備 ----
+
+step "wait for the servers"
+for h in alpha beta gamma; do
+  until_true "$h is up" curl -sf -m 10 --cacert /certs/bundle.pem "https://$h/api/meta" -X POST -H 'Content-Type: application/json' -d '{}'
+done
+
+step "1. every server declares the plugin in nodeinfo"
+for h in alpha beta gamma; do
+  got=$(curl -sS -m 30 --cacert /certs/bundle.pem "https://$h/nodeinfo/2.1" | jq -c '.metadata.elythiaPlugins')
+  echo "$got" | jq -e 'index("modshare") != null' >/dev/null || fail "$h nodeinfo plugins: $got"
+done
+
+step "create the administrators and allow federation"
+for h in alpha beta gamma; do
+  tok=$(api "$h" admin/accounts/create "{\"username\":\"admin\",\"password\":\"$PASS\"}" | jq -r .token)
+  [ -n "$tok" ] && [ "$tok" != null ] || fail "no token on $h"
+  eval "TOK_$h=\$tok"
+  # 新しい DB の連合の設定は none なので、他のサーバーのアカウントを引けない。
+  api "$h" admin/update-meta '{"federation":"all"}' "$tok" >/dev/null
+done
+
+step "create bob on gamma and dave on beta"
+BOB_GAMMA=$(api gamma admin/accounts/create "{\"username\":\"bob\",\"password\":\"$PASS\"}" "$TOK_gamma" | jq -r .id)
+api beta admin/accounts/create "{\"username\":\"dave\",\"password\":\"$PASS\"}" "$TOK_beta" >/dev/null
+resolve() { api "$1" ap/show "{\"uri\":\"$2\"}" "$3" | jq -r .object.id; }
+BOB_ALPHA=$(resolve alpha https://gamma/@bob "$TOK_alpha")
+BOB_BETA=$(resolve beta https://gamma/@bob "$TOK_beta")
+DAVE_ALPHA=$(resolve alpha https://beta/@dave "$TOK_alpha")
+need "$BOB_GAMMA" "bob on gamma"; need "$BOB_ALPHA" "bob on alpha"; need "$BOB_BETA" "bob on beta"; need "$DAVE_ALPHA" "dave on alpha"
+echo "    bob: gamma=$BOB_GAMMA alpha=$BOB_ALPHA beta=$BOB_BETA, dave: alpha=$DAVE_ALPHA"
+
+# ---- シナリオ ----
+
+ms() { api "$1" "plugin/modshare/$2" "$3" "$4"; }
+# received <host> <userId> <token>: the records shown for that account.
+received() { ms "$1" user "{\"userId\":\"$2\"}" "$3" | jq -c '[.received[] | {origin, host, username, note, version}]'; }
+
+step "2. alpha and beta approve each other; a record alpha shares reaches beta"
+ms alpha admin/peer '{"host":"beta","status":"approved"}' "$TOK_alpha" >/dev/null
+ms beta admin/peer '{"host":"alpha","status":"approved"}' "$TOK_beta" >/dev/null
+BOB_RECORD=$(ms alpha share "{\"userId\":\"$BOB_ALPHA\",\"category\":\"spam\",\"note\":\"first\"}" "$TOK_alpha" | jq -r .id)
+need "$BOB_RECORD" "the shared record"
+bob_on_beta() { received beta "$BOB_BETA" "$TOK_beta" | jq -e "length == 1 and .[0].origin == \"alpha\" and .[0].note == \"$1\" and .[0].version == $2" ; }
+until_true "beta shows alpha's record about bob" bob_on_beta first 1
+
+step "3. an update reaches beta with a new version"
+v=$(ms alpha share "{\"userId\":\"$BOB_ALPHA\",\"category\":\"spam\",\"note\":\"second\"}" "$TOK_alpha" | jq -r .version)
+eq "$v" 2 || fail "version after update: $v"
+until_true "beta shows the update" bob_on_beta second 2
+
+step "4. gamma (bob's server) sees alpha as pending, and after approving gets only its own users' records"
+ms alpha share "{\"userId\":\"$DAVE_ALPHA\",\"category\":\"harassment\",\"note\":\"about dave\"}" "$TOK_alpha" >/dev/null
+alpha_pending_on_gamma() { ms gamma admin/state '{}' "$TOK_gamma" | jq -e '[.peers[] | select(.host == "alpha" and .status == "pending")] | length == 1'; }
+until_true "gamma lists alpha as pending" alpha_pending_on_gamma
+ms gamma admin/peer '{"host":"alpha","status":"approved"}' "$TOK_gamma" >/dev/null
+bob_on_gamma() {
+  ms gamma user "{\"userId\":\"$BOB_GAMMA\"}" "$TOK_gamma" |
+    jq -e '.remote == false and .shared == null and (.received | length == 1 and .[0].origin == "alpha" and .[0].note == "second")'
+}
+until_true "gamma shows the record on its local bob" bob_on_gamma
+# beta には dave の記録も届く (beta は承認されている)。gamma には届かない。
+dave_on_beta() { ms beta admin/state '{}' "$TOK_beta" | jq -e '[.peers[] | select(.host == "alpha")][0].received == 2'; }
+until_true "beta has both records" dave_on_beta
+n=$(ms gamma admin/state '{}' "$TOK_gamma" | jq '[.peers[] | select(.host == "alpha")][0].received')
+eq "$n" 1 || fail "gamma should hold only the record about its own user, holds $n"
+
+step "5. stopping the share removes the record from beta and gamma"
+ms alpha stop "{\"id\":\"$BOB_RECORD\"}" "$TOK_alpha" >/dev/null
+gone() { received "$1" "$2" "$3" | jq -e 'length == 0'; }
+until_true "beta no longer shows bob's record" gone beta "$BOB_BETA" "$TOK_beta"
+until_true "gamma no longer shows bob's record" gone gamma "$BOB_GAMMA" "$TOK_gamma"
+
+step "6. rejecting a peer drops what it sent"
+DAVE_BETA=$(api beta users/show '{"username":"dave"}' "$TOK_beta" | jq -r .id)
+need "$DAVE_BETA" "dave on beta"
+n=$(received beta "$DAVE_BETA" "$TOK_beta" | jq 'length')
+eq "$n" 1 || fail "beta should show alpha's record on dave before rejecting, shows $n"
+n=$(ms beta admin/peer '{"host":"alpha","status":"rejected"}' "$TOK_beta" | jq '[.peers[] | select(.host == "alpha")][0].received')
+eq "$n" 0 || fail "beta still counts $n records from alpha after rejecting"
+n=$(received beta "$DAVE_BETA" "$TOK_beta" | jq 'length')
+eq "$n" 0 || fail "beta still shows $n records on dave"
+
+echo "PASS"
