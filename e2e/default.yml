@@ -1,0 +1,19 @@
+# 3 台に共通の設定。url・db.host・redis.host は compose の MK_* で上書きする。
+url: https://placeholder/
+port: 3000
+db:
+  host: placeholder
+  port: 5432
+  db: misskey
+  user: misskey
+  pass: e2epass
+redis:
+  host: placeholder
+  port: 6379
+id: aidx
+# 3 台は docker の私有のネットワークでつながる。既定では私有のアドレスへの
+# 取得を止めるので、許す。
+allowedPrivateNetworks:
+  - 10.0.0.0/8
+  - 172.16.0.0/12
+  - 192.168.0.0/16

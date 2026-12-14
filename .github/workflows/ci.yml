@@ -11,7 +11,8 @@ on:
     branches: [main]
   pull_request:
   # 本体の版は固定したまま、新しく公開された脆弱性 (govulncheck) に気付くため
-  # に週 1 回回す。
+  # に週 1 回回す。e2e だけは、この回に本体の develop の上で流す (本体の peer の
+  # 変更で壊れたことに気付くため。Elythia-Network/elythia#4431)。
   schedule:
     - cron: "0 3 * * 1"
   workflow_dispatch:
@@ -253,3 +254,37 @@ jobs:
           mkdir -p "$(dirname "$dest")"
           cp -R "../../../plugins/$PLUGIN_NAME/frontend" "$dest"
           pnpm exec eslint --quiet "$dest"
+
+  # 3 台の Elythia を HTTPS で連合させ、本物の peer の経路で承認・共有・更新・
+  # 停止・拒否を確かめる (e2e/run.sh。Elythia-Network/elythia#4431)。
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Elythia-Network/elythia
+          # 週 1 回の回は本体の develop の上で流す。それ以外は ELYTHIA_REF。
+          ref: ${{ github.event_name == 'schedule' && 'develop' || env.ELYTHIA_REF }}
+          path: elythia
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: elythia/plugins/${{ env.PLUGIN_NAME }}
+          persist-credentials: false
+
+      - name: Run e2e
+        working-directory: elythia
+        env:
+          E2E_LOGS: ${{ runner.temp }}/e2e-logs
+        run: ./plugins/"$PLUGIN_NAME"/e2e/run.sh
+
+      # 時間切れで取り消された回にも残す。
+      - name: Upload the servers' logs
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-logs
+          path: ${{ runner.temp }}/e2e-logs
+          if-no-files-found: ignore
