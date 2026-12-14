@@ -4,7 +4,8 @@
 #
 #   alpha  記録を共有する側
 #   beta   alpha と互いに承認して、記録を受け取る側
-#   gamma  記録の対象のアカウント (bob) の持ち主。alpha は承認しない
+#   gamma  記録の対象のアカウント (bob) の持ち主。途中まで alpha も beta も
+#          gamma を承認しない (手順 6 で承認する)
 #
 # beta は bob に賛同し、alpha がそれを数える (#4430)。
 #
@@ -146,13 +147,53 @@ no_endorsement_on_gamma() {
 }
 until_true "gamma no longer counts beta either" no_endorsement_on_gamma
 
-step "6. stopping the share removes the record from beta and gamma"
+step "6. beta writes in the thread of alpha's record; alpha and gamma show it (#4429)"
+POST_ID=$(ms beta post "{\"recordOrigin\":\"alpha\",\"recordId\":\"$BOB_RECORD\",\"body\":\"seen here too\"}" "$TOK_beta" | jq -r .id)
+need "$POST_ID" "the post"
+post_on() {
+  ms "$1" user "{\"userId\":\"$2\"}" "$3" |
+    jq -e '[.posts[] | select(.author == "beta" and .body == "seen here too" and .recordOrigin == "alpha")] | length == 1'
+}
+until_true "alpha shows beta's post" post_on alpha "$BOB_ALPHA" "$TOK_alpha"
+# beta から見て gamma は承認していない相手なので、他の発信元 (alpha) の記録への
+# 投稿は渡さない。beta が gamma を承認すると渡る。渡らないことは、gamma が
+# 投稿の後に beta と同期を終えたのを待ってから確かめる (待たないと、まだ同期して
+# いないだけで通ってしまう)。
+since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+# 同期が最後 (投稿の段階) まで終わったこと: 記録の同期の日時が since より後で、
+# 同期中でない。
+gamma_synced_beta() {
+  ms gamma admin/state '{}' "$TOK_gamma" |
+    jq -e --arg t "$since" '[.peers[] | select(.host == "beta" and .lastSyncedAt != null and .lastSyncedAt > $t and .syncing == false)] | length == 1'
+}
+ms beta endorse "{\"userId\":\"$BOB_BETA\"}" "$TOK_beta" >/dev/null # gamma への知らせを起こす
+until_true "gamma finished a sync with beta after the post" gamma_synced_beta
+post_on gamma "$BOB_GAMMA" "$TOK_gamma" >/dev/null 2>&1 && fail "gamma got beta's post on alpha's record before beta approved gamma"
+# 同じ同期で届いたもの (beta の賛同) が届いていることも確かめる。
+ms gamma user "{\"userId\":\"$BOB_GAMMA\"}" "$TOK_gamma" |
+  jq -e '[.tally.reporters[] | select(.host == "beta" and .endorsed)] | length == 1' >/dev/null ||
+  fail "gamma did not get beta's endorsement in the same sync"
+ms beta admin/peer '{"host":"gamma","status":"approved"}' "$TOK_beta" >/dev/null
+until_true "gamma shows beta's post after beta approves gamma" post_on gamma "$BOB_GAMMA" "$TOK_gamma"
+# gamma (bob のサーバー) が反論を書く。alpha は gamma を承認すると、それを見る。
+ms gamma post "{\"recordOrigin\":\"alpha\",\"recordId\":\"$BOB_RECORD\",\"body\":\"rebuttal\"}" "$TOK_gamma" >/dev/null
+ms alpha admin/peer '{"host":"gamma","status":"approved"}' "$TOK_alpha" >/dev/null
+rebuttal_on_alpha() {
+  ms alpha user "{\"userId\":\"$BOB_ALPHA\"}" "$TOK_alpha" |
+    jq -e '[.posts[] | select(.author == "gamma" and .body == "rebuttal")] | length == 1'
+}
+until_true "alpha shows gamma's rebuttal after approving gamma" rebuttal_on_alpha
+
+step "7. stopping the share removes the record (and its thread) from beta and gamma"
 ms alpha stop "{\"id\":\"$BOB_RECORD\"}" "$TOK_alpha" >/dev/null
 gone() { received "$1" "$2" "$3" | jq -e 'length == 0'; }
 until_true "beta no longer shows bob's record" gone beta "$BOB_BETA" "$TOK_beta"
 until_true "gamma no longer shows bob's record" gone gamma "$BOB_GAMMA" "$TOK_gamma"
+no_thread() { ms "$1" user "{\"userId\":\"$2\"}" "$3" | jq -e '.posts | length == 0'; }
+until_true "beta no longer shows the thread" no_thread beta "$BOB_BETA" "$TOK_beta"
+until_true "gamma no longer shows the thread" no_thread gamma "$BOB_GAMMA" "$TOK_gamma"
 
-step "7. rejecting a peer drops what it sent"
+step "8. rejecting a peer drops what it sent"
 DAVE_BETA=$(api beta users/show '{"username":"dave"}' "$TOK_beta" | jq -r .id)
 need "$DAVE_BETA" "dave on beta"
 n=$(received beta "$DAVE_BETA" "$TOK_beta" | jq 'length')

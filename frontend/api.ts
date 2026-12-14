@@ -57,6 +57,17 @@ export type Tally = {
 	reporters: Reporter[];
 };
 
+export type Post = {
+	id: string;
+	recordOrigin: string;
+	recordId: string;
+	author: string;
+	own: boolean;
+	body: string;
+	createdAt: string;
+	expiresAt: string;
+};
+
 export type UserView = {
 	remote: boolean;
 	shared: Subject | null;
@@ -65,6 +76,8 @@ export type UserView = {
 	endorsement: Endorsement | null;
 	canEndorse: boolean;
 	tally: Tally;
+	posts: Post[];
+	self: string;
 };
 
 export type PeerStatus = 'pending' | 'approved' | 'rejected';
@@ -75,8 +88,10 @@ export type PeerRow = {
 	firstSeenAt: string;
 	updatedAt: string;
 	lastSyncedAt: string | null;
+	syncing: boolean;
 	received: number;
 	endorsements: number;
+	posts: number;
 };
 
 export type SharedRow = Subject & {

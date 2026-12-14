@@ -352,7 +352,8 @@ func (s *service) applyEndorsements(ctx context.Context, from string, r endorsem
 	if r.Next != "" {
 		return s.step(ctx, from, r.chain, request{Op: opEndorsements, After: r.Next})
 	}
-	return markSynced(ctx, db, from, r.chain)
+	// 賛同を読み終えたら、同じ連鎖の続きで投稿の一覧を読む (#4429)。
+	return s.step(ctx, from, r.chain, request{Op: opPosts})
 }
 
 func (s *service) onEndorsementsReply(ctx context.Context, from string, reply json.RawMessage) error {

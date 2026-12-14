@@ -37,6 +37,8 @@ func routes(pctx plugin.Context, r plugin.Router) error {
 	r.POST("/endorse", requireModerator(rt.routeEndorse))
 	r.POST("/unendorse", requireModerator(rt.routeUnendorse))
 	r.POST("/endorsement/renew", requireModerator(rt.routeRenewEndorsement))
+	r.POST("/post", requireModerator(rt.routePost))
+	r.POST("/unpost", requireModerator(rt.routeUnpost))
 	r.POST("/admin/state", requireModerator(rt.routeState))
 	r.POST("/admin/settings", requireAdmin(rt.routeSaveSettings))
 	r.POST("/admin/peer", requireAdmin(rt.routeSetPeer))
@@ -151,6 +153,11 @@ type userResponse struct {
 	CanEndorse bool `json:"canEndorse"`
 	// Tally counts the approved servers that report the account.
 	Tally Tally `json:"tally"`
+	// Posts are the threads on the records above (Shared and Received),
+	// oldest first. 記録には recordOrigin と recordId で対応付ける。
+	Posts []Post `json:"posts"`
+	// Self is this server's host (自分の記録の recordOrigin)。
+	Self string `json:"self"`
 	// TTLDays is the expiry a new or renewed record gets.
 	TTLDays int `json:"ttlDays"`
 }
@@ -172,7 +179,7 @@ func (rt *router) routeUser(req plugin.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	res := &userResponse{Received: []Received{}, TTLDays: settings.TTLDays}
+	res := &userResponse{Received: []Received{}, TTLDays: settings.TTLDays, Posts: []Post{}}
 	var host string
 	if a.Host == nil {
 		if host, err = rt.selfHost(ctx); err != nil {
@@ -193,6 +200,23 @@ func (rt *router) routeUser(req plugin.Request) (any, error) {
 		return nil, err
 	}
 	if res.Tally, err = tallyFor(ctx, db, host, a.Username); err != nil {
+		return nil, err
+	}
+	// 自ホストが取れないときは、自分の記録のスレッドだけを出さない (画面全体を
+	// 失敗させない)。取れた後はキャッシュされる。
+	if self, err := rt.selfHost(ctx); err != nil {
+		rt.pctx.Logger().Warn("modshare: meta lookup failed", "error", err)
+	} else {
+		res.Self = self
+	}
+	refs := make([]recordRef, 0, len(res.Received)+1)
+	for _, r := range res.Received {
+		refs = append(refs, recordRef{Origin: r.Origin, ID: r.ID})
+	}
+	if res.Shared != nil && res.Self != "" {
+		refs = append(refs, recordRef{Origin: res.Self, ID: res.Shared.ID})
+	}
+	if res.Posts, err = threadsFor(ctx, db, res.Self, refs); err != nil {
 		return nil, err
 	}
 	if res.Remote {
@@ -319,6 +343,8 @@ type peerRow struct {
 	Received int `json:"received"`
 	// Endorsements is the number of live endorsements from this peer.
 	Endorsements int `json:"endorsements"`
+	// Posts is the number of live posts from this peer.
+	Posts int `json:"posts"`
 }
 
 type endorsedRow struct {
@@ -358,8 +384,12 @@ func (rt *router) routeState(req plugin.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	pcounts, err := countByOrigin(ctx, db, "posts")
+	if err != nil {
+		return nil, err
+	}
 	for _, p := range peers {
-		res.Peers = append(res.Peers, peerRow{Peer: p, Received: counts[p.Host], Endorsements: ecounts[p.Host]})
+		res.Peers = append(res.Peers, peerRow{Peer: p, Received: counts[p.Host], Endorsements: ecounts[p.Host], Posts: pcounts[p.Host]})
 		if p.Status == statusApproved {
 			res.Approved++
 		}

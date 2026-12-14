@@ -96,6 +96,10 @@ func (s *service) handle(ctx context.Context, from string, payload json.RawMessa
 		return r, nil
 	case opEndorsements:
 		return s.handleEndorsements(ctx, status, from, req)
+	case opPosts:
+		return s.handlePosts(ctx, status, from, req)
+	case opPostFetch:
+		return s.handlePostFetch(ctx, status, from, req)
 	default:
 		return nil, badPayload("op %q", req.Op)
 	}
@@ -157,6 +161,10 @@ func (s *service) onReply(ctx context.Context, from, _ string, reply json.RawMes
 		return s.applyFetch(ctx, from, r)
 	case opEndorsements:
 		return s.onEndorsementsReply(ctx, from, reply)
+	case opPosts:
+		return s.onPostsReply(ctx, from, reply)
+	case opPostFetch:
+		return s.onPostFetchReply(ctx, from, reply)
 	default:
 		return nil
 	}
