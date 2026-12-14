@@ -35,6 +35,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 		</div>
 		<div :class="$style.text">{{ r.note }}</div>
 		<div :class="$style.meta">記録の対象: {{ acct(r) }} ({{ r.uri }})</div>
+		<Thread :posts="postsFor(r.origin, r.id)" :busy="busy" :send="b => addPost(r.origin, r.id, b)" @unpost="removePost"/>
 	</div>
 
 	<div v-if="view.canEndorse" :class="$style.endorse">
@@ -62,6 +63,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 				<template v-if="isPast(view.shared.expiresAt)">期限切れで、配っていません。「更新して共有」を押すと延びます。</template>
 				<template v-else>共有中 (版 {{ view.shared.version }}) ・ 期限 <MkTime :time="view.shared.expiresAt" mode="detail"/></template>
 			</div>
+			<Thread v-if="view.shared && view.self" :posts="postsFor(view.self, view.shared.id)" :busy="busy" :canWrite="!isPast(view.shared.expiresAt)" :send="b => addPost(view!.self, view!.shared!.id, b)" @unpost="removePost"/>
 			<MkSelect v-model="category" :items="categoryItems">
 				<template #label>種類</template>
 			</MkSelect>
@@ -79,9 +81,11 @@ SPDX-License-Identifier: AGPL-3.0-only
 					<MkButton :disabled="busy" @click="confirmStop = false">やめる</MkButton>
 				</div>
 			</div>
-			<div v-if="error" :class="$style.error">{{ error }}</div>
 		</div>
 	</details>
+
+	<!-- 失敗はどの操作のものもここに出す (共有の欄は閉じていることがある)。 -->
+	<div v-if="error" :class="$style.error">{{ error }}</div>
 </div>
 </template>
 
@@ -90,7 +94,8 @@ import { ref, computed, onMounted } from 'vue';
 import { MkButton, MkSelect, MkTime } from '@/plugin-api.js';
 import type { SlotContext } from '@/plugin-api.js';
 import { api, acct, categoryLabel, errorMessage, CATEGORIES } from './api.js';
-import type { Endorsement, Reporter, Subject, UserView } from './api.js';
+import type { Endorsement, Post, Reporter, Subject, UserView } from './api.js';
+import Thread from './Thread.vue';
 
 const props = defineProps<{ ctx: SlotContext }>();
 
@@ -138,6 +143,19 @@ function share() {
 	const u = user.value;
 	if (u == null) return;
 	return run(() => api<Subject>('share', { userId: u.id, category: category.value, note: note.value }));
+}
+
+function postsFor(origin: string, id: string): Post[] {
+	return (view.value?.posts ?? []).filter(p => p.recordOrigin === origin && p.recordId === id);
+}
+
+async function addPost(origin: string, id: string, body: string): Promise<boolean> {
+	await run(() => api<Post>('post', { recordOrigin: origin, recordId: id, body }));
+	return error.value === '';
+}
+
+function removePost(id: string) {
+	return run(() => api('unpost', { id }));
 }
 
 function isPast(t: string): boolean {

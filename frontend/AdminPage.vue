@@ -35,7 +35,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 					<div :class="$style.rowHead">
 						<b>{{ p.host }}</b>
 						<span :class="[$style.badge, $style['st_' + p.status]]">{{ statusLabel(p.status) }}</span>
-						<span v-if="p.status === 'approved'" :class="$style.note">届いている記録 {{ p.received }} 件 ・ 賛同 {{ p.endorsements }} 件</span>
+						<span v-if="p.status === 'approved'" :class="$style.note">届いている記録 {{ p.received }} 件 ・ 賛同 {{ p.endorsements }} 件 ・ 投稿 {{ p.posts }} 件</span>
 						<span v-if="p.lastSyncedAt" :class="$style.note">記録の最後の同期 <MkTime :time="p.lastSyncedAt"/></span>
 						<span v-else :class="$style.note">初めて見た日時 <MkTime :time="p.firstSeenAt"/></span>
 					</div>

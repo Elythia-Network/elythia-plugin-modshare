@@ -4,7 +4,8 @@
 //
 // 受け取った記録は助言として表示するだけで、凍結などの処分は一切しない。
 // 経路は本体の peer (Elythia 同士に閉じた HTTP) で、ActivityPub には出さない。
-// 設計は Elythia-Network/elythia#2916。記録の共有は #4428、賛同は #4430。
+// 設計は Elythia-Network/elythia#2916。記録の共有は #4428、賛同は #4430、
+// やりとりは #4429。
 package modshare
 
 import (
@@ -19,7 +20,7 @@ const Name = "modshare"
 // Plugin is the entry point referenced by the generated registration code.
 var Plugin = plugin.Definition{
 	Name:       Name,
-	Version:    "0.2.0",
+	Version:    "0.3.0",
 	APIVersion: plugin.APIVersion,
 	Migrations: migrations,
 	Routes:     routes,
@@ -124,8 +125,41 @@ CREATE TABLE endorsements (
 );
 CREATE INDEX endorsements_target ON endorsements (host, lower(username));
 
--- 連鎖が記録を読み終え、賛同の一覧を読んでいるか。前の版 (0.1.0) の相手は
--- 賛同の op に応答しないので、この段階で止まった連鎖は早めに取り直す。
+-- 連鎖が記録を読み終え、その後の一覧 (賛同・投稿) を読んでいるか。前の版の
+-- 相手は知らない op に応答しないので、この段階で止まった連鎖は早めに取り直す。
 ALTER TABLE peers ADD COLUMN sync_endorsing boolean NOT NULL DEFAULT false;
+`},
+	{Version: 3, SQL: `
+-- やりとり (Elythia-Network/elythia#4429)。記録ごとのスレッドの投稿。
+-- posted はこのサーバーの投稿、posts は他のサーバーから受け取った投稿。
+-- record_origin / record_id は投稿先の記録 (発信元のホストと記録の id)、
+-- subject_host は記録の対象のアカウントのホスト (渡す範囲を決める)。
+CREATE TABLE posted (
+	id            text COLLATE "C" PRIMARY KEY,
+	record_origin text NOT NULL,
+	record_id     text NOT NULL,
+	subject_host  text NOT NULL,
+	-- own_record は投稿先がこのサーバーの記録か。承認していない相手には、
+	-- 自分の記録への投稿だけを渡す (他の発信元の記録の存在を伝えないため)。
+	own_record    boolean NOT NULL,
+	body          text NOT NULL,
+	created_at    timestamptz NOT NULL,
+	expires_at    timestamptz NOT NULL
+);
+CREATE INDEX posted_record ON posted (record_origin, record_id);
+
+CREATE TABLE posts (
+	origin        text NOT NULL,
+	id            text COLLATE "C" NOT NULL,
+	record_origin text NOT NULL,
+	record_id     text NOT NULL,
+	subject_host  text NOT NULL,
+	body          text NOT NULL,
+	created_at    timestamptz NOT NULL,
+	expires_at    timestamptz NOT NULL,
+	received_at   timestamptz NOT NULL,
+	PRIMARY KEY (origin, id)
+);
+CREATE INDEX posts_record ON posts (record_origin, record_id);
 `},
 }

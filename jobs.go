@@ -70,7 +70,7 @@ func (s *service) runSync(ctx context.Context, _ json.RawMessage) error {
 	if n, err := dropExpired(ctx, db); err != nil {
 		return err
 	} else if n > 0 {
-		s.pctx.Logger().Info("modshare: dropped expired records and endorsements", "count", n)
+		s.pctx.Logger().Info("modshare: dropped expired records, endorsements and posts", "count", n)
 	}
 	hosts, err := approvedPeers(ctx, db)
 	if err != nil {

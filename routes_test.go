@@ -246,7 +246,11 @@ func TestFetchRestContinues(t *testing.T) {
 	assert.JSONEq(t, `{"op":"endorsements","gen":1,"step":3}`, lastSend())
 	require.NoError(t, w.a.db.QueryRow(`SELECT sync_budget FROM peers WHERE host = 'b.example'`).Scan(&budget))
 	assert.Positive(t, budget)
+	// 賛同の最後のページの後は投稿の一覧を読み (#4429)、その最後のページで終える。
 	require.NoError(t, w.a.h.DeliverPeerReply("b.example", "x", endorsementsReply{Op: opEndorsements, Entries: []endorsementEntry{}, chain: chain{Gen: 1, Step: 3}}))
+	require.Equal(t, 1, w.a.runQueued())
+	assert.JSONEq(t, `{"op":"posts","gen":1,"step":4}`, lastSend())
+	require.NoError(t, w.a.h.DeliverPeerReply("b.example", "x", postsReply{Op: opPosts, Entries: []postRef{}, chain: chain{Gen: 1, Step: 4}}))
 	require.NoError(t, w.a.db.QueryRow(`SELECT sync_budget FROM peers WHERE host = 'b.example'`).Scan(&budget))
 	assert.Zero(t, budget)
 }
@@ -549,4 +553,19 @@ func TestStaleFetchDoesNotAdvance(t *testing.T) {
 	require.NoError(t, w.a.db.QueryRow(`SELECT sync_budget, last_synced_at FROM peers WHERE host = 'b.example'`).Scan(&budget, &synced))
 	assert.Positive(t, budget)
 	assert.Nil(t, synced)
+}
+
+// 管理画面は、同期が走っている間 syncing を出す (e2e が同期の終わりを待つのに使う)。
+func TestStateShowsSyncing(t *testing.T) {
+	w := newWorld(t)
+	w.approveAB(t)
+	st := decode[stateResponse](t, w.a.mustMod("POST /admin/state", map[string]any{}))
+	require.Len(t, st.Peers, 1)
+	assert.False(t, st.Peers[0].Syncing)
+	require.NoError(t, w.a.jobs.Run(t, jobSync, "{}"))
+	st = decode[stateResponse](t, w.a.mustMod("POST /admin/state", map[string]any{}))
+	assert.True(t, st.Peers[0].Syncing)
+	w.nw.pump()
+	st = decode[stateResponse](t, w.a.mustMod("POST /admin/state", map[string]any{}))
+	assert.False(t, st.Peers[0].Syncing)
 }
