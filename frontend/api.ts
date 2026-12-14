@@ -36,11 +36,35 @@ export type Received = Subject & {
 	receivedAt: string;
 };
 
+export type Endorsement = {
+	id: string;
+	host: string;
+	username: string;
+	createdAt: string;
+	updatedAt: string;
+	expiresAt: string;
+};
+
+export type Reporter = {
+	host: string;
+	record: boolean;
+	endorsed: boolean;
+};
+
+export type Tally = {
+	approved: number;
+	reporting: number;
+	reporters: Reporter[];
+};
+
 export type UserView = {
 	remote: boolean;
 	shared: Subject | null;
 	received: Received[];
 	ttlDays: number;
+	endorsement: Endorsement | null;
+	canEndorse: boolean;
+	tally: Tally;
 };
 
 export type PeerStatus = 'pending' | 'approved' | 'rejected';
@@ -52,9 +76,15 @@ export type PeerRow = {
 	updatedAt: string;
 	lastSyncedAt: string | null;
 	received: number;
+	endorsements: number;
 };
 
 export type SharedRow = Subject & {
+	expiring: boolean;
+	expired: boolean;
+};
+
+export type EndorsedRow = Endorsement & {
 	expiring: boolean;
 	expired: boolean;
 };
@@ -68,6 +98,7 @@ export type State = {
 	canEdit: boolean;
 	peers: PeerRow[];
 	shared: SharedRow[];
+	endorsed: EndorsedRow[];
 	approved: number;
 };
 

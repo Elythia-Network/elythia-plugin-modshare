@@ -9,14 +9,24 @@ SPDX-License-Identifier: AGPL-3.0-only
 	共有の対象外なので、届いた記録があるときだけ出す (そのアカウントについて
 	何が言われているかを、このサーバーの運営者が知れるように)。
 -->
-<div v-if="view && (view.remote || view.received.length > 0)" :class="$style.root">
+<div v-if="view && (view.remote || view.received.length > 0 || view.tally.reporting > 0)" :class="$style.root">
 	<div :class="$style.head">
 		<i class="ti ti-share"></i>
 		<span>他のサーバーからのモデレーション情報</span>
 		<span :class="$style.meta">承認したサーバーから届いた助言です。自動では何もしません。判断はモデレーターが行ってください。</span>
 	</div>
 
-	<div v-if="view.received.length === 0" :class="$style.meta">届いている情報はありません。</div>
+	<div v-if="view.tally.approved > 0" :class="$style.tally">
+		<b>承認済みの {{ view.tally.approved }} サーバー中 {{ view.tally.reporting }} が報告</b>
+		<span v-if="view.tally.reporters.length > 0" :class="$style.meta">
+			({{ view.tally.reporters.map(reporterLabel).join('、') }})
+		</span>
+		<span v-if="view.shared && !isPast(view.shared.expiresAt)" :class="$style.meta">このサーバーも共有しています(数には入れていません)。</span>
+		<span v-else-if="view.endorsement && !isPast(view.endorsement.expiresAt)" :class="$style.meta">このサーバーも賛同しています(数には入れていません)。</span>
+	</div>
+
+	<div v-if="view.received.length === 0 && view.tally.reporting > 0" :class="$style.meta">記録は届いていません(賛同だけが届いています)。</div>
+	<div v-else-if="view.received.length === 0" :class="$style.meta">届いている情報はありません。</div>
 	<div v-for="r in view.received" :key="r.origin + r.id" :class="$style.item">
 		<div :class="$style.itemHead">
 			<b>{{ r.origin }}</b>
@@ -25,6 +35,19 @@ SPDX-License-Identifier: AGPL-3.0-only
 		</div>
 		<div :class="$style.text">{{ r.note }}</div>
 		<div :class="$style.meta">記録の対象: {{ acct(r) }} ({{ r.uri }})</div>
+	</div>
+
+	<div v-if="view.canEndorse" :class="$style.endorse">
+		<template v-if="view.endorsement">
+			<span v-if="isPast(view.endorsement.expiresAt)" :class="$style.warn">このサーバーの賛同は期限が切れています(配っていません)。もう一度「賛同する」を押すと延びます。</span>
+			<span v-else :class="$style.meta">このサーバーは賛同しています ・ 期限 <MkTime :time="view.endorsement.expiresAt" mode="detail"/></span>
+			<MkButton v-if="isPast(view.endorsement.expiresAt)" small :disabled="busy" @click="endorse">賛同する</MkButton>
+			<MkButton small :disabled="busy" @click="unendorse">賛同をやめる</MkButton>
+		</template>
+		<template v-else>
+			<span :class="$style.meta">このサーバーでも同じ問題を見ているなら、賛同できます。賛同は、承認したサーバーとこのアカウントのサーバーに、サーバー名だけで伝わります(本文は付きません)。</span>
+			<MkButton small :disabled="busy" @click="endorse">賛同する</MkButton>
+		</template>
 	</div>
 
 	<div v-if="!view.remote" :class="$style.meta">このサーバーの利用者についての記録です。このサーバーの利用者は共有できません。</div>
@@ -36,7 +59,8 @@ SPDX-License-Identifier: AGPL-3.0-only
 				共有すると、承認したサーバーと、このアカウントのサーバーの運営者に、ここに書いた内容が渡ります(第三者への提供にあたります)。書き手として出るのはサーバー名だけです。
 			</div>
 			<div v-if="view.shared" :class="$style.meta">
-				共有中 (版 {{ view.shared.version }}) ・ 期限 <MkTime :time="view.shared.expiresAt" mode="detail"/>
+				<template v-if="isPast(view.shared.expiresAt)">期限切れで、配っていません。「更新して共有」を押すと延びます。</template>
+				<template v-else>共有中 (版 {{ view.shared.version }}) ・ 期限 <MkTime :time="view.shared.expiresAt" mode="detail"/></template>
 			</div>
 			<MkSelect v-model="category" :items="categoryItems">
 				<template #label>種類</template>
@@ -66,7 +90,7 @@ import { ref, computed, onMounted } from 'vue';
 import { MkButton, MkSelect, MkTime } from '@/plugin-api.js';
 import type { SlotContext } from '@/plugin-api.js';
 import { api, acct, categoryLabel, errorMessage, CATEGORIES } from './api.js';
-import type { Subject, UserView } from './api.js';
+import type { Endorsement, Reporter, Subject, UserView } from './api.js';
 
 const props = defineProps<{ ctx: SlotContext }>();
 
@@ -116,6 +140,27 @@ function share() {
 	return run(() => api<Subject>('share', { userId: u.id, category: category.value, note: note.value }));
 }
 
+function isPast(t: string): boolean {
+	return new Date(t).getTime() <= Date.now();
+}
+
+function reporterLabel(r: Reporter): string {
+	const kinds = [r.record ? '記録' : null, r.endorsed ? '賛同' : null].filter(x => x != null).join('・');
+	return `${r.host}: ${kinds}`;
+}
+
+function endorse() {
+	const u = user.value;
+	if (u == null) return;
+	return run(() => api<Endorsement>('endorse', { userId: u.id }));
+}
+
+function unendorse() {
+	const e = view.value?.endorsement;
+	if (e == null) return;
+	return run(() => api('unendorse', { id: e.id }));
+}
+
 function stop() {
 	const s = view.value?.shared;
 	if (s == null) return;
@@ -163,6 +208,20 @@ onMounted(load);
 	padding: 2px 8px;
 	border-radius: 999px;
 	background: var(--MI_THEME-buttonBg);
+}
+
+.tally {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 4px 8px;
+}
+
+.endorse {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 10px;
 }
 
 .share {

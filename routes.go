@@ -34,6 +34,9 @@ func routes(pctx plugin.Context, r plugin.Router) error {
 	r.POST("/share", requireModerator(rt.routeShare))
 	r.POST("/stop", requireModerator(rt.routeStop))
 	r.POST("/renew", requireModerator(rt.routeRenew))
+	r.POST("/endorse", requireModerator(rt.routeEndorse))
+	r.POST("/unendorse", requireModerator(rt.routeUnendorse))
+	r.POST("/endorsement/renew", requireModerator(rt.routeRenewEndorsement))
 	r.POST("/admin/state", requireModerator(rt.routeState))
 	r.POST("/admin/settings", requireAdmin(rt.routeSaveSettings))
 	r.POST("/admin/peer", requireAdmin(rt.routeSetPeer))
@@ -140,6 +143,14 @@ type userResponse struct {
 	Shared *Subject `json:"shared"`
 	// Received are the records from approved peers.
 	Received []Received `json:"received"`
+	// Endorsement is this server's endorsement of the account, if any.
+	Endorsement *Endorsement `json:"endorsement"`
+	// CanEndorse is whether a moderator may endorse the account here: a
+	// remote account with records from other servers that this server does
+	// not share a record about (共有が賛同を兼ねる)。
+	CanEndorse bool `json:"canEndorse"`
+	// Tally counts the approved servers that report the account.
+	Tally Tally `json:"tally"`
 	// TTLDays is the expiry a new or renewed record gets.
 	TTLDays int `json:"ttlDays"`
 }
@@ -180,6 +191,15 @@ func (rt *router) routeUser(req plugin.Request) (any, error) {
 	}
 	if res.Received, err = receivedFor(ctx, db, host, a.Username); err != nil {
 		return nil, err
+	}
+	if res.Tally, err = tallyFor(ctx, db, host, a.Username); err != nil {
+		return nil, err
+	}
+	if res.Remote {
+		if res.Endorsement, err = endorsedFor(ctx, db, host, a.Username); err != nil {
+			return nil, err
+		}
+		res.CanEndorse = res.Shared == nil && (len(res.Received) > 0 || res.Endorsement != nil)
 	}
 	return res, nil
 }
@@ -224,6 +244,10 @@ func (rt *router) routeShare(req plugin.Request) (any, error) {
 		URI: *a.URI, Username: a.Username, Host: host, Category: body.Category, Note: body.Note,
 	}, settings.ttl())
 	if err != nil {
+		return nil, err
+	}
+	// 共有が賛同を兼ねるので、同じアカウントへの賛同は外す (二重に数えない)。
+	if _, err := deleteEndorsedFor(ctx, db, host, a.Username); err != nil {
 		return nil, err
 	}
 	rt.notify(ctx, host)
@@ -293,6 +317,14 @@ type peerRow struct {
 	Peer
 	// Received is the number of live records from this peer.
 	Received int `json:"received"`
+	// Endorsements is the number of live endorsements from this peer.
+	Endorsements int `json:"endorsements"`
+}
+
+type endorsedRow struct {
+	Endorsement
+	Expiring bool `json:"expiring"`
+	Expired  bool `json:"expired"`
 }
 
 type stateResponse struct {
@@ -300,6 +332,8 @@ type stateResponse struct {
 	CanEdit  bool        `json:"canEdit"`
 	Peers    []peerRow   `json:"peers"`
 	Shared   []sharedRow `json:"shared"`
+	// Endorsed are this server's endorsements.
+	Endorsed []endorsedRow `json:"endorsed"`
 	// Approved is the number of approved peers.
 	Approved int `json:"approved"`
 }
@@ -311,17 +345,21 @@ func (rt *router) routeState(req plugin.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	res := &stateResponse{Settings: s, CanEdit: req.IsAdministrator(), Peers: []peerRow{}, Shared: []sharedRow{}}
+	res := &stateResponse{Settings: s, CanEdit: req.IsAdministrator(), Peers: []peerRow{}, Shared: []sharedRow{}, Endorsed: []endorsedRow{}}
 	peers, err := listPeers(ctx, db)
 	if err != nil {
 		return nil, err
 	}
-	counts, err := countReceived(ctx, db)
+	counts, err := countByOrigin(ctx, db, "received")
+	if err != nil {
+		return nil, err
+	}
+	ecounts, err := countByOrigin(ctx, db, "endorsements")
 	if err != nil {
 		return nil, err
 	}
 	for _, p := range peers {
-		res.Peers = append(res.Peers, peerRow{Peer: p, Received: counts[p.Host]})
+		res.Peers = append(res.Peers, peerRow{Peer: p, Received: counts[p.Host], Endorsements: ecounts[p.Host]})
 		if p.Status == statusApproved {
 			res.Approved++
 		}
@@ -336,6 +374,17 @@ func (rt *router) routeState(req plugin.Request) (any, error) {
 			Subject:  sub,
 			Expired:  !sub.ExpiresAt.After(t),
 			Expiring: sub.ExpiresAt.After(t) && sub.ExpiresAt.Sub(t) <= expiringWithin,
+		})
+	}
+	endorsed, err := listEndorsed(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range endorsed {
+		res.Endorsed = append(res.Endorsed, endorsedRow{
+			Endorsement: e,
+			Expired:     !e.ExpiresAt.After(t),
+			Expiring:    e.ExpiresAt.After(t) && e.ExpiresAt.Sub(t) <= expiringWithin,
 		})
 	}
 	return res, nil

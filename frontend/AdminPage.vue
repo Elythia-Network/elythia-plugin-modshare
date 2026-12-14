@@ -35,8 +35,8 @@ SPDX-License-Identifier: AGPL-3.0-only
 					<div :class="$style.rowHead">
 						<b>{{ p.host }}</b>
 						<span :class="[$style.badge, $style['st_' + p.status]]">{{ statusLabel(p.status) }}</span>
-						<span v-if="p.status === 'approved'" :class="$style.note">届いている記録 {{ p.received }} 件</span>
-						<span v-if="p.lastSyncedAt" :class="$style.note">最後の同期 <MkTime :time="p.lastSyncedAt"/></span>
+						<span v-if="p.status === 'approved'" :class="$style.note">届いている記録 {{ p.received }} 件 ・ 賛同 {{ p.endorsements }} 件</span>
+						<span v-if="p.lastSyncedAt" :class="$style.note">記録の最後の同期 <MkTime :time="p.lastSyncedAt"/></span>
 						<span v-else :class="$style.note">初めて見た日時 <MkTime :time="p.firstSeenAt"/></span>
 					</div>
 					<div v-if="infos[p.host]" :class="$style.note">
@@ -89,6 +89,27 @@ SPDX-License-Identifier: AGPL-3.0-only
 		</MkFolder>
 
 		<MkFolder :defaultOpen="true">
+			<template #label>このサーバーの賛同 ({{ state.endorsed.length }})</template>
+			<div class="_gaps_s">
+				<div :class="$style.note">他のサーバーの記録に、このサーバーも同じ問題を見ていると伝えるものです。賛同はユーザーのモデレーション画面から行います。期限は記録と同じです。</div>
+				<div v-if="state.endorsed.length === 0" :class="$style.note">まだありません。</div>
+				<div v-for="e in state.endorsed" :key="e.id" :class="$style.row">
+					<div :class="$style.rowHead">
+						<b>{{ acct(e) }}</b>
+						<span v-if="e.expired" :class="$style.error">期限切れ (配布を止めています)</span>
+						<span v-else-if="e.expiring" :class="$style.warn">まもなく期限切れ</span>
+						<span :class="$style.note">期限 <MkTime :time="e.expiresAt" mode="detail"/></span>
+					</div>
+					<div class="_buttons">
+						<MkButton small :disabled="busy" @click="renewEndorsement(e.id)">期限を延ばす</MkButton>
+						<MkButton small danger :disabled="busy" @click="unendorse(e.id)">賛同をやめる</MkButton>
+					</div>
+				</div>
+				<div v-if="endorsedError" :class="$style.error">{{ endorsedError }}</div>
+			</div>
+		</MkFolder>
+
+		<MkFolder :defaultOpen="true">
 			<template #label>設定</template>
 			<div class="_gaps_s">
 				<MkInput v-model="draft.ttlDays" type="number" :min="1" :max="730" :disabled="!state.canEdit">
@@ -120,6 +141,7 @@ const stopping = ref('');
 const loadError = ref('');
 const peerError = ref('');
 const sharedError = ref('');
+const endorsedError = ref('');
 const saveError = ref('');
 const saved = ref(false);
 const busy = ref(false);
@@ -173,6 +195,20 @@ function stop(id: string) {
 	return run(m => { sharedError.value = m; }, async () => {
 		await api('stop', { id });
 		stopping.value = '';
+		await load();
+	});
+}
+
+function renewEndorsement(id: string) {
+	return run(m => { endorsedError.value = m; }, async () => {
+		await api('endorsement/renew', { id });
+		await load();
+	});
+}
+
+function unendorse(id: string) {
+	return run(m => { endorsedError.value = m; }, async () => {
+		await api('unendorse', { id });
 		await load();
 	});
 }

@@ -141,8 +141,10 @@ ON CONFLICT (host) DO UPDATE SET status = EXCLUDED.status, updated_at = EXCLUDED
 		return fmt.Errorf("set peer status: %w", err)
 	}
 	if status != statusApproved {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM received WHERE origin = $1`, host); err != nil {
-			return fmt.Errorf("drop received: %w", err)
+		for _, q := range []string{`DELETE FROM received WHERE origin = $1`, `DELETE FROM endorsements WHERE origin = $1`} {
+			if _, err := tx.ExecContext(ctx, q, host); err != nil {
+				return fmt.Errorf("drop received records and endorsements: %w", err)
+			}
 		}
 	}
 	return tx.Commit()
@@ -157,8 +159,10 @@ func deletePeer(ctx context.Context, db *sql.DB, host string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM peers WHERE host = $1`, host); err != nil {
 		return fmt.Errorf("delete peer: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM received WHERE origin = $1`, host); err != nil {
-		return fmt.Errorf("drop received: %w", err)
+	for _, q := range []string{`DELETE FROM received WHERE origin = $1`, `DELETE FROM endorsements WHERE origin = $1`} {
+		if _, err := tx.ExecContext(ctx, q, host); err != nil {
+			return fmt.Errorf("drop received records and endorsements: %w", err)
+		}
 	}
 	return tx.Commit()
 }
@@ -201,15 +205,24 @@ func approvedPeers(ctx context.Context, db *sql.DB) ([]string, error) {
 
 var (
 	// syncBudget is the most messages one sync chain may send. 上限の記録
-	// (maxReceivedPerOrigin) を、内容を上限まで書いた状態で取り直しても
-	// 足りる数 (1 通の fetch に 3 件ほど入る)。
-	syncBudget = maxReceivedPerOrigin/3 + maxReceivedPerOrigin/indexPageSize + 100
+	// (maxReceivedPerOrigin) を、内容を上限まで書いた状態で取り直し、上限の
+	// 賛同を読んでも足りる数 (1 通の fetch に 3 件ほど入る)。
+	syncBudget = maxReceivedPerOrigin/3 + maxReceivedPerOrigin/indexPageSize + maxEndorsementsPerOrigin/endorsePageSize + 100
 )
 
 const (
 	// syncStale is when a chain that stopped moving is considered dead (応答が
 	// 届かなかった)。それより後なら、新しい同期を始めてよい。
 	syncStale = 10 * time.Minute
+	// endorsingStale is when a chain stopped in the endorsements stage is
+	// considered dead. 記録は読み終えているので、早めに取り直してよい。前の版の
+	// 相手は賛同の op に応答せず、10 分待つと、その間の知らせの同期が遅れる。
+	//
+	// **本体の peer の再送の幅より長くする。** 1 通は、429・5xx・タイムアウトで
+	// 15 / 30 / 60 秒を空けて計 4 回 (1 回 15 秒まで) 試されるので、健全な
+	// 相手でも応答まで 165 秒ほどかかることがある。それより短いと、進んでいる
+	// 連鎖を取り直して、同じ作業を繰り返す。
+	endorsingStale = 3 * time.Minute
 )
 
 // chain identifies one message of a sync chain: the generation of the chain
@@ -226,9 +239,10 @@ func startSync(ctx context.Context, db *sql.DB, host string) (chain, bool, error
 	t := now()
 	var c chain
 	err := db.QueryRowContext(ctx, `
-UPDATE peers SET sync_budget = $2, sync_active_at = $3, sync_gen = sync_gen + 1, sync_step = 0
-WHERE host = $1 AND status = 'approved' AND (sync_budget = 0 OR sync_active_at IS NULL OR sync_active_at < $4)
-RETURNING sync_gen`, host, syncBudget, t, t.Add(-syncStale)).Scan(&c.Gen)
+UPDATE peers SET sync_budget = $2, sync_active_at = $3, sync_gen = sync_gen + 1, sync_step = 0, sync_endorsing = false
+WHERE host = $1 AND status = 'approved' AND (sync_budget = 0 OR sync_active_at IS NULL OR sync_active_at < $4
+	OR (sync_endorsing AND sync_active_at < $5))
+RETURNING sync_gen`, host, syncBudget, t, t.Add(-syncStale), t.Add(-endorsingStale)).Scan(&c.Gen)
 	if errors.Is(err, sql.ErrNoRows) {
 		return chain{}, false, nil
 	}
@@ -262,6 +276,15 @@ func markSynced(ctx context.Context, db *sql.DB, host string, c chain) error {
 	_, err := db.ExecContext(ctx, `
 UPDATE peers SET last_synced_at = $2, sync_budget = 0
 WHERE host = $1 AND sync_gen = $3 AND sync_step = $4 AND sync_budget > 0`, host, now(), c.Gen, c.Step)
+	return err
+}
+
+// markRecordsSynced records that the records of chain c are synced, without
+// ending the chain (賛同の一覧が続く)。
+func markRecordsSynced(ctx context.Context, db *sql.DB, host string, c chain) error {
+	_, err := db.ExecContext(ctx, `
+UPDATE peers SET last_synced_at = $2, sync_endorsing = true
+WHERE host = $1 AND sync_gen = $3 AND sync_budget > 0`, host, now(), c.Gen)
 	return err
 }
 
@@ -540,11 +563,19 @@ WHERE received.version < EXCLUDED.version`,
 // dropExpired deletes received records past their expiry. 発信元に届かなく
 // なっても、期限で消えるようにする。
 func dropExpired(ctx context.Context, db *sql.DB) (int64, error) {
-	res, err := db.ExecContext(ctx, `DELETE FROM received WHERE expires_at <= $1`, now())
-	if err != nil {
-		return 0, fmt.Errorf("drop expired: %w", err)
+	var total int64
+	for _, q := range []string{`DELETE FROM received WHERE expires_at <= $1`, `DELETE FROM endorsements WHERE expires_at <= $1`} {
+		res, err := db.ExecContext(ctx, q, now())
+		if err != nil {
+			return 0, fmt.Errorf("drop expired: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		total += n
 	}
-	return res.RowsAffected()
+	return total, nil
 }
 
 // receivedFor returns what approved peers say about one account. 承認した
@@ -575,8 +606,13 @@ ORDER BY r.updated_at DESC`, host, username, now())
 	return out, rows.Err()
 }
 
-func countReceived(ctx context.Context, db *sql.DB) (map[string]int, error) {
-	rows, err := db.QueryContext(ctx, `SELECT origin, count(*) FROM received WHERE expires_at > $1 GROUP BY origin`, now())
+// countByOrigin counts the live rows of table (received or endorsements) by
+// origin. table はこのファイルの定数だけを渡す。
+func countByOrigin(ctx context.Context, db *sql.DB, table string) (map[string]int, error) {
+	if table != "received" && table != "endorsements" {
+		return nil, fmt.Errorf("count: unknown table %q", table)
+	}
+	rows, err := db.QueryContext(ctx, `SELECT origin, count(*) FROM `+table+` WHERE expires_at > $1 GROUP BY origin`, now())
 	if err != nil {
 		return nil, fmt.Errorf("count received: %w", err)
 	}

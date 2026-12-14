@@ -233,7 +233,8 @@ func TestFetchRestContinues(t *testing.T) {
 	require.Equal(t, 1, w.a.runQueued())
 	assert.JSONEq(t, `{"op":"index","after":"s9","gen":1,"step":2}`, lastSend())
 
-	// 前の世代の連鎖の応答では進まない。最後の応答は同期を終える。
+	// 前の世代の連鎖の応答では進まない。index の最後のページの後は、賛同の
+	// 一覧を読み、その最後のページで同期を終える (#4430)。
 	require.NoError(t, w.a.h.DeliverPeerReply("b.example", "x", indexReply{Op: opIndex, After: "s9", Next: "sa",
 		Entries: []indexEntry{{ID: "sa", Version: 1}}, chain: chain{Gen: 0, Step: 2}}))
 	assert.Zero(t, w.a.runQueued())
@@ -241,6 +242,11 @@ func TestFetchRestContinues(t *testing.T) {
 	require.NoError(t, w.a.db.QueryRow(`SELECT sync_budget FROM peers WHERE host = 'b.example'`).Scan(&budget))
 	assert.Positive(t, budget)
 	require.NoError(t, w.a.h.DeliverPeerReply("b.example", "x", indexReply{Op: opIndex, After: "s9", chain: chain{Gen: 1, Step: 2}}))
+	require.Equal(t, 1, w.a.runQueued())
+	assert.JSONEq(t, `{"op":"endorsements","gen":1,"step":3}`, lastSend())
+	require.NoError(t, w.a.db.QueryRow(`SELECT sync_budget FROM peers WHERE host = 'b.example'`).Scan(&budget))
+	assert.Positive(t, budget)
+	require.NoError(t, w.a.h.DeliverPeerReply("b.example", "x", endorsementsReply{Op: opEndorsements, Entries: []endorsementEntry{}, chain: chain{Gen: 1, Step: 3}}))
 	require.NoError(t, w.a.db.QueryRow(`SELECT sync_budget FROM peers WHERE host = 'b.example'`).Scan(&budget))
 	assert.Zero(t, budget)
 }
@@ -495,8 +501,8 @@ func TestSyncPeerRetriesWhileBusy(t *testing.T) {
 	q := w.a.h.Enqueues()
 	require.Len(t, q, n+1)
 	assert.Equal(t, jobSyncPeer, q[n].Name)
-	assert.Equal(t, syncStale, q[n].Options.Delay)
-	assert.Equal(t, syncStale, q[n].Options.DedupTTL)
+	assert.Equal(t, busyRetry, q[n].Options.Delay)
+	assert.Equal(t, busyRetry/2, q[n].Options.DedupTTL)
 }
 
 // 送れなかった連鎖は手放し、次の同期をすぐ始められる。
