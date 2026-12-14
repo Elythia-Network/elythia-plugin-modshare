@@ -94,6 +94,8 @@ func (s *service) handle(ctx context.Context, from string, payload json.RawMessa
 		r.Resume = req.Resume
 		r.chain = req.chain
 		return r, nil
+	case opEndorsements:
+		return s.handleEndorsements(ctx, status, from, req)
 	default:
 		return nil, badPayload("op %q", req.Op)
 	}
@@ -153,6 +155,8 @@ func (s *service) onReply(ctx context.Context, from, _ string, reply json.RawMes
 			return nil
 		}
 		return s.applyFetch(ctx, from, r)
+	case opEndorsements:
+		return s.onEndorsementsReply(ctx, from, reply)
 	default:
 		return nil
 	}
@@ -231,12 +235,20 @@ func (s *service) applyIndex(ctx context.Context, from string, r indexReply) err
 	return s.continueIndex(ctx, from, r.chain, r.Next)
 }
 
-// continueIndex reads the next index page, or marks the sync as done.
+// continueIndex reads the next index page. 記録の index を読み終えたら、
+// 同じ連鎖の続きで賛同の一覧を読む (#4430)。
 func (s *service) continueIndex(ctx context.Context, from string, c chain, next string) error {
 	if next != "" {
 		return s.step(ctx, from, c, request{Op: opIndex, After: next})
 	}
-	return markSynced(ctx, s.pctx.Storage().DB(), from, c)
+	// 記録の同期はここで済んでいる。賛同は後から足した部分で、前の版 (0.1.0)
+	// の相手は知らない op に 400 を返し、応答が来ないまま連鎖が止まる。
+	// 記録の同期の日時は先に付けておく (管理画面の「最後の同期」が止まって
+	// 見えないように)。
+	if err := markRecordsSynced(ctx, s.pctx.Storage().DB(), from, c); err != nil {
+		return err
+	}
+	return s.step(ctx, from, c, request{Op: opEndorsements})
 }
 
 // step queues the next message of the sync chain with host, after stepDelay.

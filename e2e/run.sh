@@ -44,7 +44,7 @@ echo "==> scenario"
 # 3 台は上で起動済み。依存をもう一度起こさない (certs を走らせ直さない)。
 compose --profile run run --rm --no-deps runner
 
-echo "==> 7. no ERROR, and no warning from this plugin, in the servers' logs"
+echo "==> 8. no ERROR, and no warning from this plugin, in the servers' logs"
 # プラグインの wire の異常 (読めない応答・壊れた index・送れない知らせ) は
 # WARN で出るので、それも落とす。
 logs=$(compose logs --no-color app-alpha app-beta app-gamma)

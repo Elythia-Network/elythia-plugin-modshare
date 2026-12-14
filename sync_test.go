@@ -294,8 +294,9 @@ func TestManyRecordsStayUnderBodyLimit(t *testing.T) {
 	before := w.nw.messages
 	w.nw.sync()
 	assert.Equal(t, 3000, receivedCount(t, w.b.db, "a.example"))
-	// 承認した相手は 1 つずつ (a→b, b→a)。a は 3,000 件で index が 10 ページ。
-	assert.LessOrEqual(t, w.nw.messages-before, 12)
+	// 承認した相手は 1 つずつ (a→b, b→a)。a は 3,000 件で index が 10 ページ、
+	// 続けて賛同の一覧が 1 ページずつ。
+	assert.LessOrEqual(t, w.nw.messages-before, 14)
 
 	// 途中のページで消えたものも消える。
 	_, err := w.a.db.Exec(`DELETE FROM shared WHERE username IN ('u10', 'u2999')`)
@@ -396,7 +397,7 @@ func TestDuplicateRepliesAreHarmless(t *testing.T) {
 
 func TestPermissions(t *testing.T) {
 	w := newWorld(t)
-	for _, key := range []string{"POST /user", "POST /share", "POST /stop", "POST /renew", "POST /admin/state", "POST /admin/peer-info"} {
+	for _, key := range []string{"POST /user", "POST /share", "POST /stop", "POST /renew", "POST /endorse", "POST /unendorse", "POST /endorsement/renew", "POST /admin/state", "POST /admin/peer-info"} {
 		_, err := w.a.call(key, plugintestRequest("u1", false, false))
 		assert.Equal(t, 403, statusOf(t, err), key)
 	}

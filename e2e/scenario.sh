@@ -6,6 +6,8 @@
 #   beta   alpha と互いに承認して、記録を受け取る側
 #   gamma  記録の対象のアカウント (bob) の持ち主。alpha は承認しない
 #
+# beta は bob に賛同し、alpha がそれを数える (#4430)。
+#
 # 期待と違えば、理由を出して 0 以外で終わる。
 set -eu
 
@@ -116,13 +118,41 @@ until_true "beta has both records" dave_on_beta
 n=$(ms gamma admin/state '{}' "$TOK_gamma" | jq '[.peers[] | select(.host == "alpha")][0].received')
 eq "$n" 1 || fail "gamma should hold only the record about its own user, holds $n"
 
-step "5. stopping the share removes the record from beta and gamma"
+step "5. beta endorses bob; alpha counts beta among the approved servers (#4430)"
+v=$(ms beta user "{\"userId\":\"$BOB_BETA\"}" "$TOK_beta")
+echo "$v" | jq -e '.canEndorse == true and .tally.approved == 1 and .tally.reporting == 1' >/dev/null || fail "beta's view before endorsing: $v"
+ENDORSEMENT=$(ms beta endorse "{\"userId\":\"$BOB_BETA\"}" "$TOK_beta" | jq -r .id)
+need "$ENDORSEMENT" "the endorsement"
+beta_endorses_on_alpha() {
+  ms alpha user "{\"userId\":\"$BOB_ALPHA\"}" "$TOK_alpha" |
+    jq -e '.tally.approved == 1 and .tally.reporting == 1 and .tally.reporters[0].host == "beta" and .tally.reporters[0].endorsed == true'
+}
+until_true "alpha counts beta's endorsement" beta_endorses_on_alpha
+# 賛同は bob のサーバー (gamma) にも伝わる。gamma の一覧に beta が保留として
+# 並び、承認すると、ローカルの bob に数が出る。
+beta_pending_on_gamma() { ms gamma admin/state '{}' "$TOK_gamma" | jq -e '[.peers[] | select(.host == "beta" and .status == "pending")] | length == 1'; }
+until_true "gamma lists beta as pending" beta_pending_on_gamma
+ms gamma admin/peer '{"host":"beta","status":"approved"}' "$TOK_gamma" >/dev/null
+beta_endorses_on_gamma() {
+  ms gamma user "{\"userId\":\"$BOB_GAMMA\"}" "$TOK_gamma" |
+    jq -e '.tally.approved == 2 and ([.tally.reporters[] | select(.host == "beta" and .endorsed)] | length == 1)'
+}
+until_true "gamma counts beta's endorsement on its local bob" beta_endorses_on_gamma
+ms beta unendorse "{\"id\":\"$ENDORSEMENT\"}" "$TOK_beta" >/dev/null
+no_endorsement_on_alpha() { ms alpha user "{\"userId\":\"$BOB_ALPHA\"}" "$TOK_alpha" | jq -e '.tally.reporting == 0'; }
+until_true "alpha no longer counts beta after it stops endorsing" no_endorsement_on_alpha
+no_endorsement_on_gamma() {
+  ms gamma user "{\"userId\":\"$BOB_GAMMA\"}" "$TOK_gamma" | jq -e '[.tally.reporters[] | select(.host == "beta")] | length == 0'
+}
+until_true "gamma no longer counts beta either" no_endorsement_on_gamma
+
+step "6. stopping the share removes the record from beta and gamma"
 ms alpha stop "{\"id\":\"$BOB_RECORD\"}" "$TOK_alpha" >/dev/null
 gone() { received "$1" "$2" "$3" | jq -e 'length == 0'; }
 until_true "beta no longer shows bob's record" gone beta "$BOB_BETA" "$TOK_beta"
 until_true "gamma no longer shows bob's record" gone gamma "$BOB_GAMMA" "$TOK_gamma"
 
-step "6. rejecting a peer drops what it sent"
+step "7. rejecting a peer drops what it sent"
 DAVE_BETA=$(api beta users/show '{"username":"dave"}' "$TOK_beta" | jq -r .id)
 need "$DAVE_BETA" "dave on beta"
 n=$(received beta "$DAVE_BETA" "$TOK_beta" | jq 'length')

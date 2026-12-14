@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/elythia-network/elythia/plugin"
 )
@@ -47,6 +48,11 @@ type hostPayload struct {
 	Host string `json:"host"`
 }
 
+// busyRetry is how long a sync request waits when a chain with the same peer
+// is running. 重複排除はその半分にする (同じ長さだと、時計のずれで積み直しが
+// 黙って抑止されうる)。
+const busyRetry = time.Minute
+
 func enqueueSyncPeer(ctx context.Context, pctx plugin.Context, host string) error {
 	return pctx.Queue().Enqueue(ctx, jobSyncPeer, hostPayload{Host: host},
 		plugin.WithDelay(syncDelay), plugin.WithDedup(syncDelay))
@@ -64,7 +70,7 @@ func (s *service) runSync(ctx context.Context, _ json.RawMessage) error {
 	if n, err := dropExpired(ctx, db); err != nil {
 		return err
 	} else if n > 0 {
-		s.pctx.Logger().Info("modshare: dropped expired records", "count", n)
+		s.pctx.Logger().Info("modshare: dropped expired records and endorsements", "count", n)
 	}
 	hosts, err := approvedPeers(ctx, db)
 	if err != nil {
@@ -132,10 +138,11 @@ func (s *service) runSyncPeer(ctx context.Context, payload json.RawMessage) erro
 	}
 	if !started {
 		// 同期の途中に届いた知らせ。走っている連鎖は、知らせより前に読んだ
-		// ページの変更を拾わないので、止まったと見なせる時間の後にもう一度
-		// 試す (終わっていれば、そのときに始まる)。
+		// ページの変更を拾わないので、少し後にもう一度試す (終わっているか、
+		// 止まったと見なせれば、そのときに始まる。まだ走っていれば、また後へ
+		// 回す)。
 		return s.pctx.Queue().Enqueue(ctx, jobSyncPeer, hostPayload{Host: p.Host},
-			plugin.WithDelay(syncStale), plugin.WithDedup(syncStale))
+			plugin.WithDelay(busyRetry), plugin.WithDedup(busyRetry/2))
 	}
 	return nil
 }
