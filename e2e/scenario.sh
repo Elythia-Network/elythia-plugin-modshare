@@ -220,4 +220,18 @@ eq "$n" 0 || fail "beta still counts $n records from alpha after rejecting"
 n=$(received beta "$DAVE_BETA" "$TOK_beta" | jq 'length')
 eq "$n" 0 || fail "beta still shows $n records on dave"
 
+step "8b. a report about bob on alpha: its text, read from the reports, is shared and reaches gamma (#4475)"
+# 通報のカードの欄 (ReportPanel) と同じ経路。通報の本文は枠に渡らないので、通報の id で
+# 1 件を読み (reportId、Elythia-Network/elythia#2868)、モデレーターが共有する。bob の記録は
+# 手順 7 で停止したので、新しく共有になる。
+COMMENT="e2e report $(date +%s)"
+api alpha users/report-abuse "{\"userId\":\"$BOB_ALPHA\",\"comment\":\"$COMMENT\"}" "$TOK_alpha" >/dev/null
+REPORT=$(api alpha admin/abuse-user-reports '{"limit":100}' "$TOK_alpha" | jq -r --arg u "$BOB_ALPHA" --arg c "$COMMENT" '[.[] | select(.targetUserId == $u and .comment == $c)][0].id')
+need "$REPORT" "the report"
+text=$(api alpha admin/abuse-user-reports "{\"reportId\":\"$REPORT\"}" "$TOK_alpha" | jq -r 'if length == 1 then .[0].comment else empty end')
+eq "$text" "$COMMENT" || fail "alpha could not read the report text: $text"
+ms alpha share "{\"userId\":\"$BOB_ALPHA\",\"category\":\"spam\",\"note\":$(jq -Rn --arg t "$text" '$t')}" "$TOK_alpha" >/dev/null
+report_on_gamma() { received gamma "$BOB_GAMMA" "$TOK_gamma" | jq -e --arg t "$COMMENT" 'length == 1 and .[0].note == $t'; }
+until_true "gamma shows the record shared from the report" report_on_gamma
+
 echo "PASS"

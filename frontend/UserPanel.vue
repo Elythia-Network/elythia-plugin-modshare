@@ -53,7 +53,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 
 	<div v-if="!view.remote" :class="$style.meta">このサーバーの利用者についての記録です。このサーバーの利用者は共有できません。</div>
 
-	<details v-if="view.remote" :class="$style.share" :open="view.shared != null">
+	<details v-if="view.remote" :class="$style.share" :open="view.shared != null || openShare">
 		<summary :class="$style.label">このサーバーからの共有</summary>
 		<div class="_gaps_s">
 			<div :class="$style.warn">
@@ -67,11 +67,16 @@ SPDX-License-Identifier: AGPL-3.0-only
 			<MkSelect v-model="category" :items="categoryItems">
 				<template #label>種類</template>
 			</MkSelect>
-			<label :class="$style.label" for="modshare-note">内容</label>
-			<textarea id="modshare-note" v-model="note" :class="$style.textarea" rows="4" :maxlength="2000"></textarea>
+			<label :class="$style.label" :for="noteId">内容</label>
+			<textarea :id="noteId" v-model="note" :class="$style.textarea" rows="4" :maxlength="2000"></textarea>
+			<div v-if="fillNote" class="_buttons">
+				<MkButton small :disabled="busy || filling" @click="fillDraft">{{ fillLabel ?? '下書きに入れる' }}</MkButton>
+				<span :class="$style.meta">入れた後に、内容と種類を確かめてから共有してください。</span>
+				<span v-if="fillError" :class="$style.warn">{{ fillError }}</span>
+			</div>
 			<div :class="$style.meta">保存すると期限は {{ view.ttlDays }} 日後になります。期限までに更新しなければ、共有は止まります。</div>
 			<div class="_buttons">
-				<MkButton primary :disabled="busy || note.trim() === ''" @click="share">{{ view.shared ? '更新して共有' : '共有する' }}</MkButton>
+				<MkButton primary :disabled="busy || filling || note.trim() === ''" @click="share">{{ view.shared ? '更新して共有' : '共有する' }}</MkButton>
 				<MkButton v-if="view.shared && !confirmStop" :disabled="busy" danger @click="confirmStop = true">共有を停止</MkButton>
 			</div>
 			<div v-if="view.shared && confirmStop" class="_gaps_s">
@@ -90,14 +95,57 @@ SPDX-License-Identifier: AGPL-3.0-only
 </template>
 
 <script lang="ts" setup>
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, useId } from 'vue';
 import { MkButton, MkSelect, MkTime } from '@/plugin-api.js';
 import type { SlotContext } from '@/plugin-api.js';
 import { api, acct, categoryLabel, errorMessage, CATEGORIES } from './api.js';
 import type { Endorsement, Post, Reporter, Subject, UserView } from './api.js';
 import Thread from './Thread.vue';
 
-const props = defineProps<{ ctx: SlotContext }>();
+const props = defineProps<{
+	ctx: SlotContext;
+	/** Opens the share section from the start (used on abuse report cards, Elythia-Network/elythia#4475). */
+	openShare?: boolean;
+	/** Reads a draft for the note. Called only when the button is pressed; the draft is appended, never shared by itself. */
+	fillNote?: () => Promise<string>;
+	/** Label of the button that calls fillNote. */
+	fillLabel?: string;
+}>();
+
+// 同じページに欄が複数出る (管理ページの一覧で複数の行を開く、通報のカードが並ぶ) ので、
+// label と textarea を結ぶ id は欄ごとに変える。
+const noteId = `modshare-note-${useId()}`;
+const filling = ref(false);
+const fillError = ref('');
+
+async function fillDraft() {
+	if (props.fillNote == null) return;
+	filling.value = true;
+	fillError.value = '';
+	try {
+		const text = (await props.fillNote()).trim();
+		// 書いてある内容 (共有中の本文や、読み込みを待つ間に打った文字) は消さず、
+		// 末尾に足す。置き換えると、そのまま「更新して共有」で前の本文が失われる。
+		if (text === '') {
+			fillError.value = '入れる内容がありません (本文の無い通報です)。';
+			return;
+		}
+		const current = note.value.trim();
+		if (current.includes(text)) {
+			fillError.value = '既に入っています。';
+			return;
+		}
+		const merged = current === '' ? text : `${current}\n\n${text}`;
+		// サーバーは文字 (code point) で数えるので、サロゲートペアを割らずに切る
+		const chars = Array.from(merged);
+		note.value = chars.slice(0, 2000).join('');
+		if (chars.length > 2000) fillError.value = '2000文字を超えた分は入れていません。';
+	} catch (err) {
+		fillError.value = errorMessage(err);
+	} finally {
+		filling.value = false;
+	}
+}
 
 const user = computed(() => props.ctx.user);
 const view = ref<UserView | null>(null);
@@ -109,29 +157,35 @@ const confirmStop = ref(false);
 
 const categoryItems = CATEGORIES.map(c => ({ label: c.label, value: c.value }));
 
-function fill(v: UserView) {
+// 共有の欄 (種類と内容) を作り直すのは、初めの読み込みと、共有・停止の後だけ。
+// 賛同ややりとりの後に作り直すと、書きかけの内容 (通報から入れた下書きを含む) が
+// 黙って消える (Elythia-Network/elythia#4475)。
+function fill(v: UserView, resetForm: boolean) {
 	view.value = v;
-	category.value = v.shared?.category ?? 'spam';
-	note.value = v.shared?.note ?? '';
+	if (resetForm) {
+		category.value = v.shared?.category ?? 'spam';
+		note.value = v.shared?.note ?? '';
+		fillError.value = '';
+	}
 	confirmStop.value = false;
 }
 
-async function load() {
+async function load(resetForm = true) {
 	const u = user.value;
 	if (u == null) return;
 	try {
-		fill(await api<UserView>('user', { userId: u.id }));
+		fill(await api<UserView>('user', { userId: u.id }), resetForm);
 	} catch {
 		view.value = null;
 	}
 }
 
-async function run(fn: () => Promise<unknown>) {
+async function run(fn: () => Promise<unknown>, resetForm = false) {
 	busy.value = true;
 	error.value = '';
 	try {
 		await fn();
-		await load();
+		await load(resetForm);
 	} catch (err) {
 		error.value = errorMessage(err);
 	} finally {
@@ -142,7 +196,7 @@ async function run(fn: () => Promise<unknown>) {
 function share() {
 	const u = user.value;
 	if (u == null) return;
-	return run(() => api<Subject>('share', { userId: u.id, category: category.value, note: note.value }));
+	return run(() => api<Subject>('share', { userId: u.id, category: category.value, note: note.value }), true);
 }
 
 function postsFor(origin: string, id: string): Post[] {
@@ -182,7 +236,7 @@ function unendorse() {
 function stop() {
 	const s = view.value?.shared;
 	if (s == null) return;
-	return run(() => api('stop', { id: s.id }));
+	return run(() => api('stop', { id: s.id }), true);
 }
 
 onMounted(load);
