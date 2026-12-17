@@ -14,6 +14,11 @@ export function api<T>(path: string, params: Record<string, unknown> = {}): Prom
 	return call<T>(`plugin/modshare/${path}`, params);
 }
 
+/** Calls an endpoint of Elythia itself (not of this plugin). */
+export function coreApi<T>(endpoint: string, params: Record<string, unknown> = {}): Promise<T> {
+	return call<T>(endpoint, params);
+}
+
 export function errorMessage(err: unknown): string {
 	return (err as { message?: string } | null)?.message ?? '失敗しました';
 }
@@ -153,3 +158,22 @@ export function statusLabel(s: PeerStatus): string {
 export function acct(s: { username: string; host: string }): string {
 	return `@${s.username}@${s.host}`;
 }
+
+/** Position after which the next page of received records starts. */
+export type ReceivedCursor = {
+	updatedAt: string;
+	origin: string;
+	id: string;
+};
+
+/** A row of the received records on the admin page (Elythia-Network/elythia#4474). */
+export type ReceivedItem = Received & {
+	shared: boolean;
+	endorsed: boolean;
+	tally: Tally;
+};
+
+export type ReceivedPage = {
+	items: ReceivedItem[];
+	next: ReceivedCursor | null;
+};

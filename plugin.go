@@ -162,4 +162,8 @@ CREATE TABLE posts (
 );
 CREATE INDEX posts_record ON posts (record_origin, record_id);
 `},
+	{Version: 4, SQL: `
+-- 管理ページの届いた記録の一覧 (Elythia-Network/elythia#4474) の並び。
+CREATE INDEX received_recent ON received (updated_at DESC, origin DESC, id DESC);
+`},
 }

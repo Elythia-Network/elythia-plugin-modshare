@@ -84,6 +84,8 @@ type fakeAPI struct {
 	users     map[string]fakeUser
 	instances map[string]map[string]any
 	self      string
+	// metaFails makes meta fail, as when the self host cannot be read.
+	metaFails bool
 }
 
 func newFakeAPI(users ...fakeUser) *fakeAPI {
@@ -138,6 +140,9 @@ func (c fakeCaller) Call(_ context.Context, endpoint string, params any) (json.R
 		}
 		return json.Marshal(inst)
 	case "meta":
+		if c.f.metaFails {
+			return nil, fmt.Errorf("fakeAPI: meta is down")
+		}
 		return json.Marshal(map[string]any{"uri": "https://" + c.f.self})
 	}
 	return nil, fmt.Errorf("fakeAPI: unexpected endpoint %s", endpoint)

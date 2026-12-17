@@ -12,7 +12,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 		<div v-if="!state.canEdit" :class="$style.note">相手の承認と設定を変えられるのは管理者だけです。ここでは見るだけです。</div>
 		<div :class="$style.note">
 			承認したElythiaのサーバー同士で、リモートのアカウントについてのモデレーションの記録を共有します。届いた記録はユーザーのモデレーション画面に助言として出すだけで、凍結などの操作はしません。
-			記録の共有は、ユーザーのモデレーション画面から行います。
+			記録の共有は、ユーザーのモデレーション画面か、下の「他のサーバーから届いた記録」の行を開いて行います。
 		</div>
 
 		<MkFolder :defaultOpen="true">
@@ -62,6 +62,11 @@ SPDX-License-Identifier: AGPL-3.0-only
 		</MkFolder>
 
 		<MkFolder :defaultOpen="true">
+			<template #label>他のサーバーから届いた記録</template>
+			<ReceivedList :origins="approvedHosts"/>
+		</MkFolder>
+
+		<MkFolder :defaultOpen="true">
 			<template #label>このサーバーが共有している記録 ({{ state.shared.length }})</template>
 			<div class="_gaps_s">
 				<div :class="$style.note">期限が過ぎた記録は配るのをやめています。まだ有効なら更新してください。「共有を停止」すると次の同期で相手からも消えますが、相手の手元に残っている可能性があります。</div>
@@ -91,7 +96,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 		<MkFolder :defaultOpen="true">
 			<template #label>このサーバーの賛同 ({{ state.endorsed.length }})</template>
 			<div class="_gaps_s">
-				<div :class="$style.note">他のサーバーの記録に、このサーバーも同じ問題を見ていると伝えるものです。賛同はユーザーのモデレーション画面から行います。期限は記録と同じです。</div>
+				<div :class="$style.note">他のサーバーの記録に、このサーバーも同じ問題を見ていると伝えるものです。賛同はユーザーのモデレーション画面か、「他のサーバーから届いた記録」の行を開いて行います。期限は記録と同じです。</div>
 				<div v-if="state.endorsed.length === 0" :class="$style.note">まだありません。</div>
 				<div v-for="e in state.endorsed" :key="e.id" :class="$style.row">
 					<div :class="$style.rowHead">
@@ -128,16 +133,18 @@ SPDX-License-Identifier: AGPL-3.0-only
 </template>
 
 <script lang="ts" setup>
-import { ref, onMounted } from 'vue';
+import { computed, ref, onMounted } from 'vue';
 import { MkInput, MkButton, MkFolder, MkLoading, MkTime } from '@/plugin-api.js';
 import { api, acct, categoryLabel, errorMessage, statusLabel } from './api.js';
 import type { PeerInfo, Settings, State } from './api.js';
+import ReceivedList from './ReceivedList.vue';
 
 const state = ref<State | null>(null);
 const draft = ref<Settings | null>(null);
 const infos = ref<Record<string, PeerInfo>>({});
 const newHost = ref('');
 const stopping = ref('');
+const approvedHosts = computed(() => (state.value?.peers ?? []).filter(p => p.status === 'approved').map(p => p.host));
 const loadError = ref('');
 const peerError = ref('');
 const sharedError = ref('');
