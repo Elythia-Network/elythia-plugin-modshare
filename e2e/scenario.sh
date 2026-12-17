@@ -119,11 +119,28 @@ until_true "beta has both records" dave_on_beta
 n=$(ms gamma admin/state '{}' "$TOK_gamma" | jq '[.peers[] | select(.host == "alpha")][0].received')
 eq "$n" 1 || fail "gamma should hold only the record about its own user, holds $n"
 
+step "4b. beta lists the received records on the admin page, newest first, and filters them (#4474)"
+listed() { ms beta admin/received "$1" "$TOK_beta"; }
+# dave の記録は bob の更新の後に共有したので、先に並ぶ。賛同する前の「まだ賛同して
+# いないもの」には bob だけが出る (dave は beta の利用者で、賛同の対象ではない)
+listed '{"unendorsed":true}' | jq -e '[.items[] | .username] == ["bob"]' >/dev/null || fail "beta's unendorsed list before endorsing: $(listed '{"unendorsed":true}')"
+listed '{}' | jq -e '[.items[] | .username] == ["dave","bob"] and (.items | all(.origin == "alpha")) and .next == null' >/dev/null ||
+  fail "beta's list: $(listed '{}')"
+listed '{"account":"@bob@gamma"}' | jq -e '[.items[] | .note] == ["second"] and .items[0].tally.reporting == 1' >/dev/null ||
+  fail "beta's list filtered by bob: $(listed '{"account":"@bob@gamma"}')"
+p1=$(listed '{"limit":1}')
+echo "$p1" | jq -e '(.items | length) == 1 and .next != null' >/dev/null || fail "the first page: $p1"
+listed "{\"limit\":1,\"until\":$(echo "$p1" | jq -c .next)}" | jq -e '[.items[] | .username] == ["bob"] and .next == null' >/dev/null ||
+  fail "the second page"
+
 step "5. beta endorses bob; alpha counts beta among the approved servers (#4430)"
 v=$(ms beta user "{\"userId\":\"$BOB_BETA\"}" "$TOK_beta")
 echo "$v" | jq -e '.canEndorse == true and .tally.approved == 1 and .tally.reporting == 1' >/dev/null || fail "beta's view before endorsing: $v"
 ENDORSEMENT=$(ms beta endorse "{\"userId\":\"$BOB_BETA\"}" "$TOK_beta" | jq -r .id)
 need "$ENDORSEMENT" "the endorsement"
+# 賛同したアカウントは、一覧の「まだ賛同していないもの」から外れる。dave は beta の
+# 利用者で、賛同の対象ではないので、初めから出ない (#4474)
+listed '{"unendorsed":true}' | jq -e '.items == []' >/dev/null || fail "beta's unendorsed list: $(listed '{"unendorsed":true}')"
 beta_endorses_on_alpha() {
   ms alpha user "{\"userId\":\"$BOB_ALPHA\"}" "$TOK_alpha" |
     jq -e '.tally.approved == 1 and .tally.reporting == 1 and .tally.reporters[0].host == "beta" and .tally.reporters[0].endorsed == true'

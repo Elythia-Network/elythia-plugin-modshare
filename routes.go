@@ -40,6 +40,7 @@ func routes(pctx plugin.Context, r plugin.Router) error {
 	r.POST("/post", requireModerator(rt.routePost))
 	r.POST("/unpost", requireModerator(rt.routeUnpost))
 	r.POST("/admin/state", requireModerator(rt.routeState))
+	r.POST("/admin/received", requireModerator(rt.routeReceived))
 	r.POST("/admin/settings", requireAdmin(rt.routeSaveSettings))
 	r.POST("/admin/peer", requireAdmin(rt.routeSetPeer))
 	r.POST("/admin/peer-info", requireModerator(rt.routePeerInfo))

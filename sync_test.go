@@ -397,7 +397,7 @@ func TestDuplicateRepliesAreHarmless(t *testing.T) {
 
 func TestPermissions(t *testing.T) {
 	w := newWorld(t)
-	for _, key := range []string{"POST /user", "POST /share", "POST /stop", "POST /renew", "POST /endorse", "POST /unendorse", "POST /endorsement/renew", "POST /post", "POST /unpost", "POST /admin/state", "POST /admin/peer-info"} {
+	for _, key := range []string{"POST /user", "POST /share", "POST /stop", "POST /renew", "POST /endorse", "POST /unendorse", "POST /endorsement/renew", "POST /post", "POST /unpost", "POST /admin/state", "POST /admin/received", "POST /admin/peer-info"} {
 		_, err := w.a.call(key, plugintestRequest("u1", false, false))
 		assert.Equal(t, 403, statusOf(t, err), key)
 	}
